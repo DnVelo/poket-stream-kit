@@ -51,6 +51,23 @@ pub fn build(b: *std.Build) void {
         const gui_run = b.addRunArtifact(gui);
         b.step("p1-gui", "P1 確認用プログラムの画面版を開く").dependOn(&gui_run.step);
 
+        // 32bit の VST2 プラグインを読む補助プログラム（PSK_ENGINE §5.1・32bit の橋渡し）。
+        // 64bit の本体の隣に置く。CPU は本体と同じ指定を 32bit 版に当てる。
+        const x86_query = std.Target.Query{
+            .cpu_arch = .x86,
+            .os_tag = .windows,
+            .abi = target.result.abi,
+            .cpu_model = if (target.query.cpu_model == .native) .native else target.query.cpu_model,
+        };
+        const vst32_mod = b.createModule(.{
+            .root_source_file = b.path("src/vst32/host32.zig"),
+            .target = b.resolveTargetQuery(x86_query),
+            .optimize = optimize,
+        });
+        for ([_][]const u8{ "user32", "avrt" }) |lib| vst32_mod.linkSystemLibrary(lib, .{});
+        const vst32 = b.addExecutable(.{ .name = "psk-vst32", .root_module = vst32_mod });
+        b.installArtifact(vst32);
+
         // テスト用の偽 ASIO ドライバ（実機の無い環境で asio.zig を確かめる・配布しない）
         const fake = b.addLibrary(.{ .name = "fake_asio", .linkage = .dynamic, .root_module = b.createModule(.{
             .root_source_file = b.path("tools/fake_asio/fake_asio.zig"),

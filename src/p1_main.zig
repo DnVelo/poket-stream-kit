@@ -24,6 +24,7 @@ const usage =
     \\  --shared-test <名前の一部>
     \\                          ASIO を開く前に、そのデバイスで小さな 440Hz を共有モードで鳴らし始める
     \\                          （Creative ASIO と Windows の音が同時に鳴るかの確認）
+    \\  --fx <DLL のパス>       32bit の VST2 プラグインをマイクの経路に通す（4 個まで・指定した順。rovee など）
     \\  --seconds <秒>          指定秒で終わる（既定: Enter を押すまで）
     \\
 ;
@@ -33,6 +34,8 @@ const Options = struct {
     driver: ?[]const u8 = null,
     seconds: ?u32 = null,
     cfg: engine.Config = .{},
+    fx_buf: [4][]const u8 = undefined,
+    fx_count: usize = 0,
 };
 
 var quit = std.atomic.Value(bool).init(false);
@@ -51,10 +54,11 @@ pub fn main() !void {
 
     const args = try std.process.argsAlloc(alloc);
     defer std.process.argsFree(alloc, args);
-    const opts = parseArgs(args) catch {
+    var opts = parseArgs(args) catch {
         std.debug.print("{s}", .{usage});
         return;
     };
+    opts.cfg.fx = opts.fx_buf[0..opts.fx_count]; // 戻り値の写しの中を指すよう、ここで作る
 
     engine.openLogFile(alloc);
     defer engine.closeLogFile();
@@ -120,6 +124,11 @@ fn parseArgs(args: []const [:0]u8) !Options {
             else if (std.mem.eql(u8, a, "--target-ms")) o.cfg.target_ms = try std.fmt.parseFloat(f64, v)
             else if (std.mem.eql(u8, a, "--shared-test")) o.cfg.shared_test = v
             else if (std.mem.eql(u8, a, "--seconds")) o.seconds = try std.fmt.parseInt(u32, v, 10)
+            else if (std.mem.eql(u8, a, "--fx")) {
+                if (o.fx_count >= o.fx_buf.len) return error.TooManyFx;
+                o.fx_buf[o.fx_count] = v;
+                o.fx_count += 1;
+            }
             else return error.UnknownOption;
         }
     }

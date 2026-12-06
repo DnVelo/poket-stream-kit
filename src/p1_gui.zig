@@ -30,6 +30,9 @@ const WS_HSCROLL: DWORD = 0x00100000;
 const WS_TABSTOP: DWORD = 0x00010000;
 const WS_EX_CLIENTEDGE: DWORD = 0x00000200;
 const BS_PUSHBUTTON: DWORD = 0x00000000;
+const BS_AUTOCHECKBOX: DWORD = 0x00000003;
+const BM_GETCHECK: UINT = 0x00F0;
+const BM_SETCHECK: UINT = 0x00F1;
 const ES_MULTILINE: DWORD = 0x0004;
 const ES_READONLY: DWORD = 0x0800;
 const ES_AUTOVSCROLL: DWORD = 0x0040;
@@ -116,11 +119,13 @@ const ID_STOP: usize = 111;
 const ID_REFRESH: usize = 112;
 const ID_PANEL: usize = 113;
 const ID_LOG: usize = 120;
+const ID_FX_ON: usize = 130;
+const ID_FX_EDIT0: usize = 131; // 131..134 = プラグイン 1..4 の画面
 const TIMER_TICK: usize = 1;
 
 const gain_min_db = -24;
 const gain_max_db = 12;
-const log_top = 228;
+const log_top = 260;
 
 // ---- 状態（メインスレッドだけが触る） ----
 var g_alloc: std.mem.Allocator = undefined;
@@ -141,6 +146,10 @@ var h_stop: HWND = undefined;
 var h_refresh: HWND = undefined;
 var h_panel: HWND = undefined;
 var h_log: HWND = undefined;
+var h_fx_on: HWND = undefined;
+var h_fx_edit: [4]HWND = undefined;
+var g_fx_paths: [4][]const u8 = undefined;
+var g_nfx: usize = 0;
 
 var g_engine: ?*engine.Engine = null;
 var g_drivers: [16]asio.DriverEntry = undefined;
@@ -305,6 +314,9 @@ fn setRunning(running: bool) void {
     for ([_]HWND{ h_driver, h_buffer, h_inch, h_outch, h_cable, h_shared, h_start, h_refresh }) |h| _ = EnableWindow(h, on);
     _ = EnableWindow(h_stop, if (running) 1 else 0);
     _ = EnableWindow(h_panel, if (running) 1 else 0);
+    _ = EnableWindow(h_fx_on, if (running or g_nfx == 0) 0 else 1);
+    const fx_on = SendMessageW(h_fx_on, BM_GETCHECK, 0, 0) == 1;
+    for (h_fx_edit, 0..) |h, i| _ = EnableWindow(h, if (running and fx_on and i < g_nfx) 1 else 0);
 }
 
 // ---- 開始・停止 ----
@@ -326,6 +338,7 @@ fn startEngine() void {
     };
     cfg.cable = if (comboSel(h_cable)) |c| (if (c == 0 or c > g_ndevices) null else deviceName(c - 1)) else null;
     cfg.shared_test = if (comboSel(h_shared)) |c| (if (c == 0 or c > g_ndevices) null else deviceName(c - 1)) else null;
+    if (SendMessageW(h_fx_on, BM_GETCHECK, 0, 0) == 1) cfg.fx = g_fx_paths[0..g_nfx];
 
     if (eng.start(&g_drivers[dsel], cfg)) {
         setRunning(true);
@@ -353,6 +366,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(WINAPI) LRESU
                 ID_REFRESH => refreshDevices(),
                 ID_PANEL => asio.openControlPanel(),
                 ID_DRIVER => if (code == CBN_SELCHANGE) queryDriver(),
+                ID_FX_EDIT0...ID_FX_EDIT0 + 3 => if (g_engine) |e| e.openFxEditor(@intCast(id - ID_FX_EDIT0)),
                 else => {},
             }
             return 0;
@@ -451,11 +465,25 @@ pub fn main() !void {
     h_shared = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 140, 420, 300, ID_SHARED, g_font);
     _ = mkChild(0, L("STATIC"), L("← 選ぶと、ASIO を開く前にそのデバイスで小さな 440Hz を鳴らし始めます（ASIO 使用中に Windows の音が同時に鳴るかの確認）"), SS_LEFT, 540, 136, 420, 36, 902, g_font);
 
-    h_start = mkChild(0, L("BUTTON"), L("開始"), BS_PUSHBUTTON | WS_TABSTOP, 112, 180, 100, 30, ID_START, g_font);
-    h_stop = mkChild(0, L("BUTTON"), L("停止"), BS_PUSHBUTTON | WS_TABSTOP, 220, 180, 100, 30, ID_STOP, g_font);
-    h_panel = mkChild(0, L("BUTTON"), L("ドライバの設定画面"), BS_PUSHBUTTON | WS_TABSTOP, 340, 180, 150, 30, ID_PANEL, g_font);
-    h_refresh = mkChild(0, L("BUTTON"), L("デバイスを再検出"), BS_PUSHBUTTON | WS_TABSTOP, 500, 180, 140, 30, ID_REFRESH, g_font);
-    _ = mkChild(0, L("STATIC"), L("ログは exe の隣の psk-p1.log にも残ります"), SS_LEFT, 660, 188, 300, 18, 903, g_font);
+    // プラグイン（exe の隣の psk-p1-fx.txt に並べた 32bit の VST2・PSK_ENGINE §5.1 の橋渡し）
+    label(L("プラグイン"), 12, 174, 96);
+    g_nfx = engine.loadFxList(g_alloc, &g_fx_paths);
+    h_fx_on = mkChild(0, L("BUTTON"), L("マイクの経路に通す（ASIO は 64 以上を推奨）"), BS_AUTOCHECKBOX | WS_TABSTOP, 112, 172, 300, 24, ID_FX_ON, g_font);
+    if (g_nfx > 0) _ = SendMessageW(h_fx_on, BM_SETCHECK, 1, 0);
+    for (0..4) |i| {
+        var tbuf: [64]u8 = undefined;
+        const name = if (i < g_nfx) std.fs.path.stem(g_fx_paths[i]) else "（なし）";
+        const t = std.fmt.bufPrint(&tbuf, "{d}: {s} の画面", .{ i + 1, name }) catch "画面";
+        const wt = std.unicode.utf8ToUtf16LeAllocZ(g_alloc, t) catch continue;
+        h_fx_edit[i] = mkChild(0, L("BUTTON"), wt.ptr, BS_PUSHBUTTON | WS_TABSTOP, 420 + @as(i32, @intCast(i)) * 136, 170, 130, 28, ID_FX_EDIT0 + i, g_font);
+    }
+    if (g_nfx == 0) _ = mkChild(0, L("STATIC"), L("（exe の隣に psk-p1-fx.txt が無いか空です）"), SS_LEFT, 112, 196, 400, 18, 905, g_font);
+
+    h_start = mkChild(0, L("BUTTON"), L("開始"), BS_PUSHBUTTON | WS_TABSTOP, 112, 214, 100, 30, ID_START, g_font);
+    h_stop = mkChild(0, L("BUTTON"), L("停止"), BS_PUSHBUTTON | WS_TABSTOP, 220, 214, 100, 30, ID_STOP, g_font);
+    h_panel = mkChild(0, L("BUTTON"), L("ドライバの設定画面"), BS_PUSHBUTTON | WS_TABSTOP, 340, 214, 150, 30, ID_PANEL, g_font);
+    h_refresh = mkChild(0, L("BUTTON"), L("デバイスを再検出"), BS_PUSHBUTTON | WS_TABSTOP, 500, 214, 140, 30, ID_REFRESH, g_font);
+    _ = mkChild(0, L("STATIC"), L("ログは exe の隣の psk-p1.log にも残ります"), SS_LEFT, 660, 222, 300, 18, 903, g_font);
 
     h_log = mkChild(WS_EX_CLIENTEDGE, L("EDIT"), null, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL, 8, log_top, 956, 400, ID_LOG, g_mono orelse g_font);
     _ = SendMessageW(h_log, EM_SETLIMITTEXT, 0, 0); // 既定の 32K 文字の上限を外す

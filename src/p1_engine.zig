@@ -9,6 +9,7 @@ const std = @import("std");
 const asio = @import("audio/asio.zig");
 const ma = @import("audio/ma.zig");
 const DriftFifo = @import("audio/drift_fifo.zig").DriftFifo;
+const Bridge = @import("audio/vst32_bridge.zig").Bridge;
 
 pub const Config = struct {
     buffer: ?u32 = null, // null ならドライバの推奨値
@@ -20,6 +21,7 @@ pub const Config = struct {
     target_ms: f64 = 30,
     shared_test: ?[]const u8 = null, // 名前の一部。null なら鳴らさない
     sys_handle: ?*anyopaque = null,
+    fx: []const []const u8 = &.{}, // 32bit の VST2 プラグインの DLL（順に通す・PSK_ENGINE §5.1 の橋渡し）
 };
 
 // ---- ログ（呼び出し側の出力先と、exe の隣の psk-p1.log の両方へ） ----
@@ -36,6 +38,30 @@ pub fn log(comptime fmt: []const u8, args: anytype) void {
     const s = std.fmt.bufPrint(&buf, fmt, args) catch return;
     sink(s);
     if (log_file) |f| f.writeAll(s) catch {};
+}
+
+/// exe の隣の psk-p1-fx.txt から、32bit のプラグインの DLL のパスを読む（1 行に 1 つ・空行と # で始まる行は飛ばす）。
+/// パスは機械ごとに違うので、コードに持たずファイルで持つ。読んだ数を返す（ファイルが無ければ 0）。
+pub fn loadFxList(alloc: std.mem.Allocator, out: [][]const u8) usize {
+    var w: [1024]u16 = undefined;
+    const n = GetModuleFileNameW(null, &w, w.len);
+    if (n == 0 or n >= w.len) return 0;
+    var utf8: [3072]u8 = undefined;
+    const len = std.unicode.utf16LeToUtf8(&utf8, w[0..n]) catch return 0;
+    const dir = std.fs.path.dirnameWindows(utf8[0..len]) orelse return 0;
+    var pbuf: [3200]u8 = undefined;
+    const path = std.fmt.bufPrint(&pbuf, "{s}\\psk-p1-fx.txt", .{dir}) catch return 0;
+    const data = std.fs.cwd().readFileAlloc(alloc, path, 64 << 10) catch return 0;
+    var count: usize = 0;
+    var it = std.mem.tokenizeAny(u8, data, "\r\n");
+    while (it.next()) |line_raw| {
+        const line = std.mem.trim(u8, line_raw, " \t\xef\xbb\xbf");
+        if (line.len == 0 or line[0] == '#') continue;
+        if (count >= out.len) break;
+        out[count] = line; // data は呼び出し側の寿命の間は捨てない（小さいので解放しない）
+        count += 1;
+    }
+    return count;
 }
 
 /// exe と同じフォルダに psk-p1.log を作る（ダブルクリック起動でも場所が変わらないように）。
@@ -86,6 +112,9 @@ const Ctx = struct {
     cable_frames: std.atomic.Value(u64) = .init(0), // ケーブルが読んだ総フレーム数（実際の速さを見る）
     pull_l: [max_pull]f32 = undefined,
     pull_r: [max_pull]f32 = undefined,
+    bridge: ?*Bridge = null, // ASIO を開く前に入れ、閉じた後に外す（コールバックの中では変わらない）
+    fx_l: [max_pull]f32 = undefined,
+    fx_r: [max_pull]f32 = undefined,
     tone_phase: f64 = 0,
     tone_rate: f64 = 48000,
 };
@@ -95,7 +124,8 @@ fn storePeak(v: *std.atomic.Value(u32), x: f32) void {
     if (x > old) v.store(@bitCast(x), .monotonic);
 }
 
-/// ASIO のコールバック: 入力1チャンネルを全出力へ素通しし、同じ音を橋渡しの FIFO へ入れる。
+/// ASIO のコールバック: 入力1チャンネルを（あればプラグインのチェーンに通して）出力の組へ出し、
+/// 同じ音を橋渡しの FIFO へ入れる。
 fn asioProcess(user: ?*anyopaque, inputs: []const []const f32, outputs: []const []f32) void {
     const ctx: *Ctx = @ptrCast(@alignCast(user.?));
     const gain: f32 = @bitCast(ctx.gain_bits.load(.monotonic));
@@ -112,8 +142,18 @@ fn asioProcess(user: ?*anyopaque, inputs: []const []const f32, outputs: []const 
         }
         storePeak(&ctx.in_peak_bits, peak);
     }
-    for (outputs[1..]) |o| @memcpy(o, out0);
-    if (ctx.push_enabled.load(.monotonic)) ctx.fifo.push(out0, out0);
+    var left: []const f32 = out0;
+    var right: []const f32 = out0;
+    if (ctx.bridge) |b| {
+        const n = @min(out0.len, max_pull);
+        b.process(out0[0..n], out0[0..n], ctx.fx_l[0..n], ctx.fx_r[0..n]);
+        left = ctx.fx_l[0..n];
+        right = ctx.fx_r[0..n];
+        @memcpy(out0[0..n], left);
+    }
+    if (outputs.len > 1) @memcpy(outputs[1][0..right.len], right);
+    for (outputs[@min(outputs.len, 2)..]) |o| @memcpy(o[0..left.len], left);
+    if (ctx.push_enabled.load(.monotonic)) ctx.fifo.push(left, right);
 }
 
 /// ケーブル（miniaudio の再生）: 橋渡しの FIFO から読んで、インターリーブで書く。
@@ -163,6 +203,8 @@ pub const Engine = struct {
     elapsed: u32 = 0,
     last_cb: u64 = 0,
     last_cable: u64 = 0,
+    bridge: ?*Bridge = null,
+    last_fx_miss: u32 = 0,
 
     pub fn create(alloc: std.mem.Allocator) !*Engine {
         const ctx = try alloc.create(Ctx);
@@ -225,7 +267,25 @@ pub const Engine = struct {
             }
         }
 
-        // 3) ASIO
+        // 3) 32bit のプラグイン（ASIO より先に読み終えておく）
+        if (cfg.fx.len > 0) {
+            var msg: [256]u8 = [_]u8{0} ** 256;
+            self.bridge = Bridge.start(self.alloc, cfg.fx, @intFromFloat(cfg.rate), &msg) catch |e| blk: {
+                log("[プラグイン] 読めませんでした: {s}  {s}\n", .{ @errorName(e), std.mem.sliceTo(&msg, 0) });
+                break :blk null;
+            };
+            if (self.bridge) |b| {
+                for (0..cfg.fx.len) |i| log("[プラグイン] {d}: {s}（{s}）\n", .{ i + 1, b.pluginName(i), cfg.fx[i] });
+                log("[プラグイン] 申告の遅延 {d} フレーム＋橋渡し 1 ブロック\n", .{b.totalLatency()});
+                ctx.bridge = b;
+            } else {
+                self.closeDevices();
+                return false;
+            }
+        }
+        self.last_fx_miss = 0;
+
+        // 4) ASIO
         const in_chs = [_]u32{cfg.in_ch};
         self.info = asio.open(self.alloc, entry, .{
             .sample_rate = cfg.rate,
@@ -236,6 +296,7 @@ pub const Engine = struct {
         }, asioProcess, ctx) catch |e| {
             log("[ASIO] {s} を開けませんでした: {s}  {s}\n", .{ entry.nameSlice(), @errorName(e), std.mem.sliceTo(&asio.last_error_message, 0) });
             self.closeDevices();
+            self.stopBridge();
             return false;
         };
         ctx.fifo.setWriterSampleRate(self.info.sample_rate);
@@ -278,6 +339,14 @@ pub const Engine = struct {
         });
         self.last_cb = cb;
         self.last_cable = cable_now;
+        if (self.bridge) |b| {
+            // プラグインの統計は、増えたときと 10 秒ごとだけ出す（毎秒の行の並びは変えない）
+            const miss = b.misses.load(.monotonic);
+            const us = b.takeMaxProcessUs();
+            if (miss != self.last_fx_miss or self.elapsed % 10 == 0)
+                log("     [プラグイン] 間に合わず無音 {d} 回（累計）・補助の処理 最大 {d} us\n", .{ miss, us });
+            self.last_fx_miss = miss;
+        }
         if (asio.stats.reset_requested.swap(false, .acq_rel)) log("[ASIO] ドライバがリセットを要求しました\n", .{});
         if (asio.stats.rate_changed.swap(false, .acq_rel)) log("[ASIO] サンプルレートが変わりました\n", .{});
     }
@@ -285,6 +354,7 @@ pub const Engine = struct {
     pub fn stop(self: *Engine) void {
         if (!self.running) {
             self.closeDevices();
+            self.stopBridge();
             return;
         }
         self.ctx.push_enabled.store(false, .release);
@@ -294,7 +364,21 @@ pub const Engine = struct {
             asio.stats.resyncs.load(.monotonic),        asio.stats.overloads.load(.monotonic),
             self.ctx.fifo.underruns.load(.monotonic), self.ctx.fifo.overruns.load(.monotonic),
         });
+        if (self.bridge) |b| log("       プラグイン: 間に合わず無音 {d} 回 / {d} ブロック\n", .{ b.misses.load(.monotonic), b.blocks.load(.monotonic) });
         self.closeDevices();
+        self.stopBridge();
+    }
+
+    /// ASIO を閉じた後に呼ぶ（コールバックが bridge を触らなくなってから）。
+    fn stopBridge(self: *Engine) void {
+        self.ctx.bridge = null;
+        if (self.bridge) |b| b.stop(self.alloc);
+        self.bridge = null;
+    }
+
+    /// プラグイン i（0 始まり）の画面を開く。補助のプロセスが自分の窓として出す。
+    pub fn openFxEditor(self: *Engine, i: u32) void {
+        if (self.bridge) |b| b.command(@import("vst32/shm.zig").cmd_open_editor, i);
     }
 
     fn closeDevices(self: *Engine) void {
