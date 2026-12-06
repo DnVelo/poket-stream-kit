@@ -3,8 +3,16 @@
 - 向き: **クラウド → WIN4**（2026-12-06）
 - ブランチ: `ccr-6b121841-2ht3dr`（`git fetch` してこのブランチを取り込む）
 
+## WIN4 の Claude Code に最初に貼る一言
+```
+poket-stream-kit の続きを、この GPD WIN4 でやります。
+リポジトリは https://github.com/DnVelo/poket-stream-kit です（D:\GAMES\poket-stream-kit に無ければ clone してください。git は D:\tools\git\bin\git.exe、Zig は C:\Zig\zig.exe）。
+git fetch してブランチ ccr-6b121841-2ht3dr を取り込み、CLAUDE.md → PSK_README.md → docs/_handoff/HANDOFF.md の順に読んで、HANDOFF の「WIN4 でやること」から進めてください。
+SSL 12 を挿してあり、FL Studio と SSL 360° は閉じてあります。返答は日本語でお願いします。
+```
+
 ## 今回の依頼
-「**SSL 12 と GPD WIN4 で動くようにしたい**」（2026-12-06 ユーザー）。P1（`psk-p1` / `psk-p1-gui`）を WIN4＋SSL 12 で動かす。
+「**SSL 12 と GPD WIN4 で動くようにしたい**」（2026-12-06 ユーザー）。**本番も X390＋Play! 3 と WIN4＋SSL 12 の両方が対象**（同日の回答）。まず P1（`psk-p1` / `psk-p1-gui`）を WIN4＋SSL 12 で動かす。
 
 ## クラウド側でやったこと
 - **出力チャンネルの組を選べるようにした**（コマンド版 `--out-ch <左のch>`・画面版「出力チャンネル」）。SSL 12 は 1-2 がモニターで、ヘッドホン A／B に何が届くかは SSL 360° 側で決まる。ドライバが返す出力名を並べる。
