@@ -74,3 +74,12 @@
 
 - 16 フレームで欠けるのは、SSL の ASIO が 16 フレームのブロックを 1ms ごとに 3 つ固めて渡すため（最大間隔が約 1.1ms）。1 ブロック遅れの受け渡しでは、固まりの中の次のブロックまでに補助が返せない。
 - 🟢 **耳での確認（ユーザー）: rovee を通った声がヘッドホンと OBS（CABLE Output）に届いた**。
+
+## 7. テスト配信の経路（WIN4＋SSL 12・2026-12-06 ユーザーが組んだもの）
+| 音 | 経路（SSL 360°） | 行き先 |
+|---|---|---|
+| 本ツールの声（ASIO 出力 5-6 ＝ Playback 5-6） | 「DIRECT TO BUS HP A」（DIR 点灯） | ヘッドホン A だけ（Monitor bus に入らない） |
+| デスクトップ音（Windows の再生 ＝ Playback 1-2） | フェーダーで Monitor bus・HP A の送り | Loopback（Loopback Source ＝ Monitor Bus）→ OBS、ヘッドホン A |
+| マイクの地声（Analogue 1〜4） | すべて CUT | どこにも出ない |
+- 本ツール: ASIO 64 フレーム・出力 5-6・ケーブル CABLE Input・rovee を橋渡しで通す（§6）。
+- OBS: 声は音声入力キャプチャの CABLE Output（同期オフセット -110ms・`PSK_VISION §4`）、デスクトップ音は Loopback L/R（オフセット 0）、ノイズ除去は RNNoise（`PSK_ENGINE §5.1`）。
