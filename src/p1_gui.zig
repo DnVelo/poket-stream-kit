@@ -107,6 +107,7 @@ fn L(comptime s: []const u8) [*:0]const u16 {
 const ID_DRIVER: usize = 100;
 const ID_BUFFER: usize = 101;
 const ID_INCH: usize = 102;
+const ID_OUTCH: usize = 106;
 const ID_CABLE: usize = 103;
 const ID_SHARED: usize = 104;
 const ID_GAIN: usize = 105;
@@ -119,7 +120,7 @@ const TIMER_TICK: usize = 1;
 
 const gain_min_db = -24;
 const gain_max_db = 12;
-const log_top = 196;
+const log_top = 228;
 
 // ---- 状態（メインスレッドだけが触る） ----
 var g_alloc: std.mem.Allocator = undefined;
@@ -130,6 +131,7 @@ var g_mono: ?*anyopaque = null;
 var h_driver: HWND = undefined;
 var h_buffer: HWND = undefined;
 var h_inch: HWND = undefined;
+var h_outch: HWND = undefined;
 var h_cable: HWND = undefined;
 var h_shared: HWND = undefined;
 var h_gain: HWND = undefined;
@@ -147,6 +149,7 @@ var g_buffers: [32]u32 = undefined;
 var g_nbuffers: usize = 0;
 var g_buffer_default: usize = 0;
 var g_ninputs: usize = 0;
+var g_noutpairs: usize = 0;
 const max_devices = 32;
 var g_devices: [max_devices][256]u8 = undefined;
 var g_device_lens: [max_devices]usize = undefined;
@@ -240,8 +243,10 @@ fn refreshDevices() void {
 fn queryDriver() void {
     _ = SendMessageW(h_buffer, CB_RESETCONTENT, 0, 0);
     _ = SendMessageW(h_inch, CB_RESETCONTENT, 0, 0);
+    _ = SendMessageW(h_outch, CB_RESETCONTENT, 0, 0);
     g_nbuffers = 0;
     g_ninputs = 0;
+    g_noutpairs = 0;
     const sel = comboSel(h_driver) orelse return;
     if (sel >= g_ndrivers) return;
     const entry = &g_drivers[sel];
@@ -270,6 +275,16 @@ fn queryDriver() void {
         comboAdd(h_inch, text);
     }
     _ = SendMessageW(h_inch, CB_SETCURSEL, 0, 0);
+
+    // 出力は2チャンネルずつの組（1-2・3-4…）。名前はドライバが返すもの（SSL 12 ならヘッドホンの組を見分けられる）
+    const nout: usize = @intCast(@min(@max(caps.num_outputs, 0), asio.max_query_inputs));
+    g_noutpairs = nout / 2;
+    for (0..g_noutpairs) |k| {
+        var buf: [128]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "{d}-{d}: {s} / {s}", .{ k * 2 + 1, k * 2 + 2, caps.outputName(k * 2), caps.outputName(k * 2 + 1) }) catch continue;
+        comboAdd(h_outch, text);
+    }
+    _ = SendMessageW(h_outch, CB_SETCURSEL, 0, 0);
 }
 
 fn gainDb() f32 {
@@ -287,7 +302,7 @@ fn updateGainLabel() void {
 
 fn setRunning(running: bool) void {
     const on: BOOL = if (running) 0 else 1;
-    for ([_]HWND{ h_driver, h_buffer, h_inch, h_cable, h_shared, h_start, h_refresh }) |h| _ = EnableWindow(h, on);
+    for ([_]HWND{ h_driver, h_buffer, h_inch, h_outch, h_cable, h_shared, h_start, h_refresh }) |h| _ = EnableWindow(h, on);
     _ = EnableWindow(h_stop, if (running) 1 else 0);
     _ = EnableWindow(h_panel, if (running) 1 else 0);
 }
@@ -306,6 +321,9 @@ fn startEngine() void {
         cfg.buffer = g_buffers[b];
     };
     if (comboSel(h_inch)) |c| cfg.in_ch = @intCast(c);
+    if (comboSel(h_outch)) |c| if (c < g_noutpairs) {
+        cfg.out_ch = @intCast(c * 2);
+    };
     cfg.cable = if (comboSel(h_cable)) |c| (if (c == 0 or c > g_ndevices) null else deviceName(c - 1)) else null;
     cfg.shared_test = if (comboSel(h_shared)) |c| (if (c == 0 or c > g_ndevices) null else deviceName(c - 1)) else null;
 
@@ -404,7 +422,7 @@ pub fn main() !void {
     wc.lpszClassName = L("PskP1Wnd");
     _ = RegisterClassExW(&wc);
 
-    g_hwnd = CreateWindowExW(0, L("PskP1Wnd"), L("poket-stream-kit — P1 確認"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 60, 980, 640, null, null, g_inst, null);
+    g_hwnd = CreateWindowExW(0, L("PskP1Wnd"), L("poket-stream-kit — P1 確認"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 60, 980, 680, null, null, g_inst, null);
     g_font = GetStockObject(17); // DEFAULT_GUI_FONT
     // 統計の列が揃うよう、ログは等幅（MS ゴシック）。DEFAULT_CHARSET=1・FIXED_PITCH=1
     g_mono = CreateFontW(-12, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 1, L("MS Gothic"));
@@ -423,17 +441,21 @@ pub fn main() !void {
     _ = SendMessageW(h_gain, TBM_SETPOS, 1, -gain_min_db); // 0 dB
     h_gain_label = mkChild(0, L("STATIC"), L("0 dB"), SS_LEFT, 736, 48, 60, 18, 901, g_font);
 
-    label(L("出力先ケーブル"), 12, 76, 96);
-    h_cable = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 76, 420, 300, ID_CABLE, g_font);
-    label(L("共有テスト"), 12, 108, 96);
-    h_shared = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 108, 420, 300, ID_SHARED, g_font);
-    _ = mkChild(0, L("STATIC"), L("← 選ぶと、ASIO を開く前にそのデバイスで小さな 440Hz を鳴らし始めます（Creative ASIO と Windows の音が同時に鳴るかの確認）"), SS_LEFT, 540, 104, 420, 36, 902, g_font);
+    label(L("出力チャンネル"), 12, 76, 96);
+    h_outch = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 76, 420, 300, ID_OUTCH, g_font);
+    _ = mkChild(0, L("STATIC"), L("← ヘッドホンへ届く組を選ぶ（SSL 12 は 1-2 がモニター。ヘッドホンの割り当ては SSL 360° で決まる）"), SS_LEFT, 540, 72, 420, 36, 904, g_font);
 
-    h_start = mkChild(0, L("BUTTON"), L("開始"), BS_PUSHBUTTON | WS_TABSTOP, 112, 148, 100, 30, ID_START, g_font);
-    h_stop = mkChild(0, L("BUTTON"), L("停止"), BS_PUSHBUTTON | WS_TABSTOP, 220, 148, 100, 30, ID_STOP, g_font);
-    h_panel = mkChild(0, L("BUTTON"), L("ドライバの設定画面"), BS_PUSHBUTTON | WS_TABSTOP, 340, 148, 150, 30, ID_PANEL, g_font);
-    h_refresh = mkChild(0, L("BUTTON"), L("デバイスを再検出"), BS_PUSHBUTTON | WS_TABSTOP, 500, 148, 140, 30, ID_REFRESH, g_font);
-    _ = mkChild(0, L("STATIC"), L("ログは exe の隣の psk-p1.log にも残ります"), SS_LEFT, 660, 156, 300, 18, 903, g_font);
+    label(L("出力先ケーブル"), 12, 108, 96);
+    h_cable = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 108, 420, 300, ID_CABLE, g_font);
+    label(L("共有テスト"), 12, 140, 96);
+    h_shared = mkChild(0, L("COMBOBOX"), null, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 112, 140, 420, 300, ID_SHARED, g_font);
+    _ = mkChild(0, L("STATIC"), L("← 選ぶと、ASIO を開く前にそのデバイスで小さな 440Hz を鳴らし始めます（ASIO 使用中に Windows の音が同時に鳴るかの確認）"), SS_LEFT, 540, 136, 420, 36, 902, g_font);
+
+    h_start = mkChild(0, L("BUTTON"), L("開始"), BS_PUSHBUTTON | WS_TABSTOP, 112, 180, 100, 30, ID_START, g_font);
+    h_stop = mkChild(0, L("BUTTON"), L("停止"), BS_PUSHBUTTON | WS_TABSTOP, 220, 180, 100, 30, ID_STOP, g_font);
+    h_panel = mkChild(0, L("BUTTON"), L("ドライバの設定画面"), BS_PUSHBUTTON | WS_TABSTOP, 340, 180, 150, 30, ID_PANEL, g_font);
+    h_refresh = mkChild(0, L("BUTTON"), L("デバイスを再検出"), BS_PUSHBUTTON | WS_TABSTOP, 500, 180, 140, 30, ID_REFRESH, g_font);
+    _ = mkChild(0, L("STATIC"), L("ログは exe の隣の psk-p1.log にも残ります"), SS_LEFT, 660, 188, 300, 18, 903, g_font);
 
     h_log = mkChild(WS_EX_CLIENTEDGE, L("EDIT"), null, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL, 8, log_top, 956, 400, ID_LOG, g_mono orelse g_font);
     _ = SendMessageW(h_log, EM_SETLIMITTEXT, 0, 0); // 既定の 32K 文字の上限を外す

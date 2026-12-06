@@ -179,9 +179,14 @@ pub const Caps = struct {
     granularity: c_long = 0,
     sample_rate: f64 = 0,
     input_names: [max_query_inputs][32]u8 = std.mem.zeroes([max_query_inputs][32]u8),
+    output_names: [max_query_inputs][32]u8 = std.mem.zeroes([max_query_inputs][32]u8),
 
     pub fn inputName(self: *const Caps, ch: usize) []const u8 {
         return std.mem.sliceTo(&self.input_names[ch], 0);
+    }
+
+    pub fn outputName(self: *const Caps, ch: usize) []const u8 {
+        return std.mem.sliceTo(&self.output_names[ch], 0);
     }
 
     /// 受け付けるバッファサイズの候補を out に書き、個数を返す（刻み -1＝2のべき乗・0＝推奨値だけ）。
@@ -234,6 +239,11 @@ pub fn query(entry: *const DriverEntry, sys_handle: ?*anyopaque) OpenError!Caps 
     for (0..n) |ch| {
         var ci = ChannelInfo{ .channel = @intCast(ch), .is_input = 1, .is_active = 0, .channel_group = 0, .sample_type = .int32_lsb, .name = std.mem.zeroes([32]u8) };
         if (drv.vtbl.get_channel_info(drv, &ci) == ase_ok) caps.input_names[ch] = ci.name;
+    }
+    const no: usize = @intCast(@min(@max(caps.num_outputs, 0), max_query_inputs));
+    for (0..no) |ch| {
+        var ci = ChannelInfo{ .channel = @intCast(ch), .is_input = 0, .is_active = 0, .channel_group = 0, .sample_type = .int32_lsb, .name = std.mem.zeroes([32]u8) };
+        if (drv.vtbl.get_channel_info(drv, &ci) == ase_ok) caps.output_names[ch] = ci.name;
     }
     return caps;
 }

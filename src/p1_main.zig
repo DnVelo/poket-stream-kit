@@ -7,7 +7,7 @@ const engine = @import("p1_engine.zig");
 extern "kernel32" fn SetConsoleOutputCP(cp: c_uint) callconv(.winapi) c_int;
 
 const usage =
-    \\psk-p1 — P1 確認用プログラム（画面版は psk-p1-gui）
+    \\psk-p1 — P1 確認用プログラム（画面版は psk-p1-gui）。Creative ASIO・SSL 12 など ASIO ドライバなら何でもよい
     \\
     \\  psk-p1 --list                    ASIO ドライバと、再生・録音デバイスの一覧
     \\  psk-p1 [オプション]               マイクをヘッドホンへ素通しし、同じ音を VB-CABLE へ出す
@@ -16,6 +16,7 @@ const usage =
     \\  --buffer <フレーム数>   ASIO のバッファ（既定: ドライバの推奨値）
     \\  --rate <Hz>             ASIO のサンプルレート（既定: 48000）
     \\  --in-ch <番号>          使う ASIO 入力チャンネル（既定: 0）
+    \\  --out-ch <番号>         出力の組の左のチャンネル（既定: 0＝1-2。SSL 12 などでヘッドホンが別の組なら 2＝3-4 等）
     \\  --gain-db <dB>          ヘッドホンとケーブルへ出す音量（既定: 0）
     \\  --cable <名前の一部>    出力先の仮想ケーブル（既定: "CABLE Input"）
     \\  --no-cable              ケーブルへは出さない（ASIO だけを試す）
@@ -113,6 +114,7 @@ fn parseArgs(args: []const [:0]u8) !Options {
             else if (std.mem.eql(u8, a, "--buffer")) o.cfg.buffer = try std.fmt.parseInt(u32, v, 10)
             else if (std.mem.eql(u8, a, "--rate")) o.cfg.rate = try std.fmt.parseFloat(f64, v)
             else if (std.mem.eql(u8, a, "--in-ch")) o.cfg.in_ch = try std.fmt.parseInt(u32, v, 10)
+            else if (std.mem.eql(u8, a, "--out-ch")) o.cfg.out_ch = try std.fmt.parseInt(u32, v, 10)
             else if (std.mem.eql(u8, a, "--gain-db")) o.cfg.gain_db = try std.fmt.parseFloat(f32, v)
             else if (std.mem.eql(u8, a, "--cable")) o.cfg.cable = v
             else if (std.mem.eql(u8, a, "--target-ms")) o.cfg.target_ms = try std.fmt.parseFloat(f64, v)

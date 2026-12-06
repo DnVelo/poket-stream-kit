@@ -92,8 +92,8 @@ fn stop(_: *anyopaque) callconv(.c) c_long {
     return ase_ok;
 }
 fn getChannels(_: *anyopaque, i: *c_long, o: *c_long) callconv(.c) c_long {
-    i.* = 2;
-    o.* = 2;
+    i.* = 4;
+    o.* = 6; // SSL 12 と同じく出力が3組（出力の組の選択を試すため）
     return ase_ok;
 }
 fn getLatencies(_: *anyopaque, i: *c_long, o: *c_long) callconv(.c) c_long {
@@ -133,8 +133,7 @@ fn getChannelInfo(_: *anyopaque, ci: *ChannelInfo) callconv(.c) c_long {
     ci.is_active = 1;
     ci.channel_group = 0;
     ci.sample_type = 18; // Int32LSB
-    const s = if (ci.is_input != 0) "Fake In" else "Fake Out";
-    @memcpy(ci.name[0..s.len], s);
+    const s = std.fmt.bufPrint(&ci.name, "Fake {s} {d}", .{ if (ci.is_input != 0) "In" else "Out", ci.channel + 1 }) catch ci.name[0..0];
     ci.name[s.len] = 0;
     return ase_ok;
 }
@@ -151,7 +150,9 @@ fn createBuffers(_: *anyopaque, infos: [*]BufferInfo, n: c_long, size: c_long, c
     cbs = cb.*;
     // ホストが申告どおりのメッセージに答えるか
     const v = cb.asio_message(2, 0, null, null);
-    std.debug.print("[fake asio] createBuffers {d} ch × {d} フレーム・engineVersion={d}\n", .{ nbufs, frames, v });
+    std.debug.print("[fake asio] createBuffers {d} ch × {d} フレーム・engineVersion={d}・出力 ch", .{ nbufs, frames, v });
+    for (bufs[0..nbufs]) |b| if (b.is_input == 0) std.debug.print(" {d}", .{b.channel_num + 1});
+    std.debug.print("\n", .{});
     return ase_ok;
 }
 fn disposeBuffers(_: *anyopaque) callconv(.c) c_long {
@@ -181,9 +182,10 @@ const asio_vtbl = [_]*const anyopaque{
 
 /// 期待する倍率（P1 を --gain-db 0 で動かす前提＝1.0）で、出力0 が直前の入力0 と一致するか。
 fn verifyOutput(half: usize) void {
+    // ホストが作った最初の出力バッファ（＝選ばれた組の左）を照合する
     var out_idx: ?usize = null;
     for (bufs[0..nbufs], 0..) |b, i| {
-        if (b.is_input == 0 and b.channel_num == 0) out_idx = i;
+        if (b.is_input == 0 and out_idx == null) out_idx = i;
     }
     const oi = out_idx orelse return;
     checked += 1;

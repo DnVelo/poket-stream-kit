@@ -12,7 +12,8 @@
 | `build.zig` | `zig build`（既定 ReleaseSafe）。`zig build test`＝単体テスト・Windows 向けでは `psk-p1.exe` と偽 ASIO ドライバ（`zig build fake-asio`） |
 | `src/p1_engine.zig` | P1 の音の部分（ASIO の素通し＋VB-CABLE への出力＋共有モードのテスト音＋1秒ごとの統計・ログは exe の隣の `psk-p1.log`）。コマンド版と画面版で共有 |
 | `src/p1_main.zig` | P1 のコマンド版 `psk-p1.exe` |
-| `src/p1_gui.zig` | P1 の画面版 `psk-p1-gui.exe`（素の Win32・手本は Gear-vk の gear-gui）。ドライバ・バッファ・入力ch・ケーブル・共有テスト・音量（動作中も効く）・開始／停止・ドライバの設定画面 |
+| `src/p1_gui.zig` | P1 の画面版 `psk-p1-gui.exe`（素の Win32・手本は Gear-vk の gear-gui）。ドライバ・バッファ・入力ch・出力の組・ケーブル・共有テスト・音量（動作中も効く）・開始／停止・ドライバの設定画面 |
+| `docs/_handoff/HANDOFF.md` | クラウドと WIN4 の間の引き継ぎ（1枚だけ・書き直して使う） |
 | `src/audio/asio.zig` | ASIO の直叩き（レジストリ列挙・COM・関数表・コールバック・サンプル形式の変換） |
 | `src/audio/drift_fifo.zig` | クロックの橋渡し（PSK_ENGINE §3.2）と、そのシミュレーションテスト |
 | `src/audio/psk_ma.c` ／ `src/audio/ma.zig` | miniaudio の実体化と、Zig から呼ぶ薄い窓口 |
@@ -53,6 +54,10 @@
 - 🔴 実機（X390＋Play! 3＋Creative ASIO）では、まだ一度も動かしていない。
 
 ## 3. 更新履歴（新しい順）
+
+### 2026-12-06 — SSL 12・WIN4 への対応
+- 出力チャンネルの組を選べるようにした（SSL 12 は 1-2 がモニター）。配る exe の CPU 指定を `x86_64_v3` に。偽 ASIO ドライバを 4入力・6出力に。
+- 🔴 Wine での通しは未確認（新しいクラウド環境で Wine が起動直後に落ちた）。続きは WIN4 上で（`docs/_handoff/HANDOFF.md`）。
 
 ### 2026-10-14 — P1 の画面版
 - `psk-p1-gui`（素の Win32）を追加。音の部分を `p1_engine.zig` に切り出してコマンド版と共有。

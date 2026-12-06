@@ -14,6 +14,7 @@ pub const Config = struct {
     buffer: ?u32 = null, // null ならドライバの推奨値
     rate: f64 = 48000,
     in_ch: u32 = 0,
+    out_ch: u32 = 0, // 出力の組の左（0 なら 1-2・2 なら 3-4）。SSL 12 などはヘッドホンが 1-2 とは限らない
     gain_db: f32 = 0,
     cable: ?[]const u8 = "CABLE Input", // 名前の一部。null なら出さない
     target_ms: f64 = 30,
@@ -229,7 +230,7 @@ pub const Engine = struct {
             .sample_rate = cfg.rate,
             .buffer_frames = cfg.buffer,
             .input_channels = &in_chs,
-            .output_channels = &.{ 0, 1 },
+            .output_channels = &.{ cfg.out_ch, cfg.out_ch + 1 },
             .sys_handle = cfg.sys_handle,
         }, asioProcess, ctx) catch |e| {
             log("[ASIO] {s} を開けませんでした: {s}  {s}\n", .{ entry.nameSlice(), @errorName(e), std.mem.sliceTo(&asio.last_error_message, 0) });
@@ -242,7 +243,7 @@ pub const Engine = struct {
         const info = &self.info;
         const sr = info.sample_rate;
         log("[ASIO] {s}（{s}）\n", .{ entry.nameSlice(), std.mem.sliceTo(&info.driver_name, 0) });
-        log("       入力 {d} ch / 出力 {d} ch  サンプルレート {d:.0} Hz  使う入力 ch {d}  音量 {d:.1} dB\n", .{ info.num_inputs, info.num_outputs, sr, cfg.in_ch, cfg.gain_db });
+        log("       入力 {d} ch / 出力 {d} ch  サンプルレート {d:.0} Hz  使う入力 ch {d}  出力 {d}-{d}  音量 {d:.1} dB\n", .{ info.num_inputs, info.num_outputs, sr, cfg.in_ch, cfg.out_ch + 1, cfg.out_ch + 2, cfg.gain_db });
         log("       バッファ 最小 {d} / 最大 {d} / 推奨 {d} / 刻み {d} → 使用 {d}（{d:.2} ms）\n", .{ info.min_frames, info.max_frames, info.preferred_frames, info.granularity, info.buffer_frames, @as(f64, @floatFromInt(info.buffer_frames)) * 1000.0 / sr });
         log("       ドライバ申告の遅延 入力 {d} / 出力 {d} フレーム（往復 {d:.2} ms）\n", .{ info.input_latency, info.output_latency, @as(f64, @floatFromInt(info.input_latency + info.output_latency)) * 1000.0 / sr });
         log("       サンプル形式 入力 {s} / 出力 {s}  outputReady {s}\n", .{ asio.sampleTypeName(info.input_type), asio.sampleTypeName(info.output_type), if (info.output_ready_supported) "あり" else "なし" });
