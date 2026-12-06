@@ -3,7 +3,8 @@
  * Zig から miniaudio.h を直接読む（translate-c）と巨大なヘッダの解釈に頼ることになるので、
  * 本ツールが使う操作だけを C の関数にして出す。音の処理はここに置かない。
  *
- * ケーブルの入出力は低遅延を求めない（PSK_ENGINE §3.3）ので、共有モード・conservative の設定で開く。
+ * ケーブルの入出力は共有モード・low_latency（周期 10ms×3）で開く。conservative（100ms×3）では本ツール側だけで
+ * OBS への遅れが約 430ms になり、配信画面と同期できなかった（2026-12-06・PSK_ENGINE §3.3）。
  *
  * MA_ENABLE_ONLY_SPECIFIC_BACKENDS を使う以上、プラットフォームを増やしたらここも増やす。
  * Gear-vk では Android と Linux の移植で指定し忘れ、ma_context_init が MA_NO_BACKEND(-203) を返して
@@ -125,7 +126,7 @@ psk_ma_device* psk_ma_open(int capture, const char* name_contains, unsigned int 
     d->user = user;
 
     ma_device_config cfg = ma_device_config_init(capture ? ma_device_type_capture : ma_device_type_playback);
-    cfg.performanceProfile = ma_performance_profile_conservative;
+    cfg.performanceProfile = ma_performance_profile_low_latency;
     cfg.dataCallback = data_callback;
     cfg.pUserData = d;
     cfg.sampleRate = 0; /* デバイス本来のレート（レートの違いは橋渡しの FIFO が吸収する） */

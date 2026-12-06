@@ -75,7 +75,8 @@ pub fn closeLogFile() void {
 
 // ---- 音のスレッドで使う状態 ----
 
-const max_pull = 4096;
+// ケーブルの1回の要求を分けずに pull するための大きさ（理由は drift_fifo.max_pull_frames）。
+const max_pull = @import("audio/drift_fifo.zig").max_pull_frames;
 
 const Ctx = struct {
     fifo: DriftFifo,

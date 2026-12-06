@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/docs_gate.py\"",
+            "command": "g=.claude/hooks/docs_gate.py; d=\"$CLAUDE_PROJECT_DIR\"; if [ ! -f \"$d/$g\" ]; then d=\"$PWD\"; while [ ! -f \"$d/$g\" ] && [ \"$d\" != \"${d%/*}\" ]; do d=\"${d%/*}\"; done; fi; python \"$d/$g\"",
             "timeout": 10
           }
         ]

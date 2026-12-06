@@ -14,6 +14,12 @@ const max_correction: f64 = 0.002; // ±2000ppm
 const fill_smoothing: f64 = 0.05; // pull 1回ごとの水位の平滑化係数
 const max_local = 1 << 14; // 読み手側の作業バッファ（フレーム）
 
+/// 1回の pull で渡してよい最大のフレーム数。公称レート比が 2 倍（96k→48k）でも作業バッファに収まる大きさ。
+/// 呼び出し側は、デバイスの1回の要求をこれ以下なら分けずに1回で pull すること。分けると、目標の水位の計算
+/// （読み手の1回分）と水位の測り方が要求の中で変わり、制御が偏る（2026-12-06・4800 フレームの要求を
+/// 4096＋704 に分けていたため、2回目で毎回音切れし、補正が上限に張り付いた）。
+pub const max_pull_frames = max_local / 2;
+
 pub const DriftFifo = struct {
     ring_l: []f32,
     ring_r: []f32,
@@ -164,12 +170,14 @@ pub const DriftFifo = struct {
         const n = @min(left.len, right.len);
         const in_rate: f64 = @bitCast(self.writer_rate_bits.load(.acquire));
         const out_rate: f64 = @bitCast(self.reader_rate_bits.load(.acquire));
-        // 目標の水位は、指定値と「読み手の1回分＋書き手の2回分」の大きい方。読み手が1回に大きく要求する
-        // デバイス（Wine の空の機器は 4800 フレーム）で、溜まった直後に足りなくなる溜め直しの繰り返しを防ぐ。
-        // 書き手1回分だけだと、制御の小さな揺れで不足する瞬間が出た（テストで定常の音切れ1回）。
+        // 目標の水位 ＝ 読み手の1回分 ＋ 余裕。余裕は指定値と書き手の2回分の大きい方。
+        // 読み手の1回分は要求の瞬間に必ず要る量なので、余裕に数えない。旧式（指定値と「読み手1回分＋書き手2回分」の
+        // 大きい方）では、100ms 周期の機器と 16 フレームの ASIO の組で余裕が 32 フレームしか残らず、
+        // 読み手の要求の揺れで毎回音切れした（2026-12-06・WIN4＋SSL 12 の Output 7/8 で毎秒10回）。
+        // 書き手の2回分は、書き手が大きなブロックで書く場合の下限（1回分だけだと制御の揺れで不足が出た）。
         const per_pull = in_rate / out_rate * @as(f64, @floatFromInt(n)) + 4.0;
         const per_push: f64 = @floatFromInt(self.max_push.load(.monotonic));
-        const target = @max(@max(64.0, self.targetLatencyMs() * 0.001 * in_rate), per_pull + 2.0 * per_push);
+        const target = @max(64.0, per_pull + @max(self.targetLatencyMs() * 0.001 * in_rate, 2.0 * per_push));
 
         if (self.reset_flag.swap(false, .acq_rel)) {
             self.discard(self.ready());
@@ -270,6 +278,12 @@ const SimResult = struct { fill_ms: f32, ppm: f32, steady_underruns: u32, snr_db
 
 /// 公称レート（デバイスが名乗る値）と実際のずれ（ppm）を分けて与える。後半を定常状態として測る。
 fn simulate(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize, seconds: f64, in_ppm: f64, out_ppm: f64) !SimResult {
+    return simulateJitter(in_nominal, in_block, out_nominal, out_block, seconds, in_ppm, out_ppm, 0);
+}
+
+/// out_jitter_ms: 読み手の要求が、本来の時刻から 0〜この値だけ遅れて届く（毎回乱数で引き直す）。
+/// 実機の共有モードの機器は要求の間隔が揃わない。揺れの無いシミュレーションだけでは余裕の不足が見えなかった。
+fn simulateJitter(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize, seconds: f64, in_ppm: f64, out_ppm: f64, out_jitter_ms: f64) !SimResult {
     const a = std.testing.allocator;
     const in_rate = in_nominal * (1.0 + in_ppm * 1e-6);
     const out_rate = out_nominal * (1.0 + out_ppm * 1e-6);
@@ -290,6 +304,9 @@ fn simulate(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize
     const freq = 1000.0;
     var t_in: f64 = 0;
     var t_out: f64 = 0;
+    var prng = std.Random.DefaultPrng.init(1);
+    const rnd = prng.random();
+    var late: f64 = 0; // 次の要求の遅れ（秒）
     var in_phase: f64 = 0;
     var measuring = false;
     var start_underruns: u32 = 0;
@@ -299,7 +316,7 @@ fn simulate(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize
     const w = 2.0 * std.math.pi * freq * (in_nominal / in_rate) / (out_nominal / out_rate) / out_nominal;
 
     while (t_out < seconds) {
-        if (t_in <= t_out) {
+        if (t_in <= t_out + late) {
             for (in_l) |*s| {
                 s.* = @floatCast(@sin(in_phase));
                 in_phase += 2.0 * std.math.pi * freq / in_rate;
@@ -309,6 +326,7 @@ fn simulate(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize
         } else {
             fifo.pull(out_l, out_r);
             t_out += @as(f64, @floatFromInt(out_block)) / out_rate;
+            late = rnd.float(f64) * out_jitter_ms * 0.001;
             if (t_out > seconds * 0.5) {
                 if (!measuring) {
                     measuring = true;
@@ -332,8 +350,15 @@ fn simulate(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize
     };
 }
 
-fn expectLocked(r: SimResult) !void {
-    try expectLockedAt(r, 30.0);
+/// pull の目標の水位（ms）を、pull と同じ式で求める（指定値 30ms）。
+fn expectedMs(in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize) f32 {
+    const per_pull = in_nominal / out_nominal * @as(f64, @floatFromInt(out_block)) + 4.0;
+    const margin = @max(30.0 * 0.001 * in_nominal, 2.0 * @as(f64, @floatFromInt(in_block)));
+    return @floatCast(@max(64.0, per_pull + margin) * 1000.0 / in_nominal);
+}
+
+fn expectLocked(r: SimResult, in_nominal: f64, in_block: usize, out_nominal: f64, out_block: usize) !void {
+    try expectLockedAt(r, expectedMs(in_nominal, in_block, out_nominal, out_block));
 }
 
 fn expectLockedAt(r: SimResult, target_ms: f32) !void {
@@ -343,27 +368,31 @@ fn expectLockedAt(r: SimResult, target_ms: f32) !void {
 }
 
 test "同じ公称レート・ずれなし" {
-    try expectLocked(try simulate(48000, 128, 48000, 480, 60, 0, 0));
+    try expectLocked(try simulate(48000, 128, 48000, 480, 60, 0, 0), 48000, 128, 48000, 480);
 }
 
 test "クロックが 200ppm 離れている" {
-    try expectLocked(try simulate(48000, 128, 48000, 480, 120, 100, -100));
+    try expectLocked(try simulate(48000, 128, 48000, 480, 120, 100, -100), 48000, 128, 48000, 480);
 }
 
 test "小さい ASIO ブロックと 441 フレームの読み手" {
-    try expectLocked(try simulate(48000, 64, 48000, 441, 120, -150, 50));
+    try expectLocked(try simulate(48000, 64, 48000, 441, 120, -150, 50), 48000, 64, 48000, 441);
 }
 
 test "48k から 44.1k へ（ずれあり）" {
-    try expectLocked(try simulate(48000, 256, 44100, 441, 60, 30, -20));
+    try expectLocked(try simulate(48000, 256, 44100, 441, 60, 30, -20), 48000, 256, 44100, 441);
 }
 
 test "44.1k から 48k へ（ずれあり）" {
-    try expectLocked(try simulate(44100, 512, 48000, 480, 60, -40, 40));
+    try expectLocked(try simulate(44100, 512, 48000, 480, 60, -40, 40), 44100, 512, 48000, 480);
 }
 
 test "読み手が1回に目標の水位より多く要求する（100ms 周期の機器）" {
-    try expectLockedAt(try simulate(48000, 128, 48000, 4800, 120, 100, -100), (4800.0 + 2.0 * 128.0) * 1000.0 / 48000.0);
+    try expectLocked(try simulate(48000, 128, 48000, 4800, 120, 100, -100), 48000, 128, 48000, 4800);
+}
+
+test "16 フレームの ASIO と 100ms 周期の機器・要求が最大 10ms 遅れる（WIN4＋SSL 12 の形）" {
+    try expectLocked(try simulateJitter(48000, 16, 48000, 4800, 120, 0, 0, 10), 48000, 16, 48000, 4800);
 }
 
 test "読み手の要求が作業バッファを越えても壊れない" {
